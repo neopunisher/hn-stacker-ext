@@ -1,42 +1,61 @@
+  console.log("bg loaded:", chrome.runtime.getManifest().version);
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  console.log("[background] Received message:", message);
-
   if (message.type === "checkUrls") {
-    console.log("[background] Checking URLs:", message.urls);
-
-    checkUrls(message.urls)
-      .then(results => {
-        console.log("[background] Successfully got results:", results);
-        sendResponse({ results });
-      })
-      .catch(error => {
-        console.error("[background] Error in checkUrls:", error);
-        sendResponse({ error: error.toString() });
-      });
-
-    return true; // Keep the message channel open for async response
+    console.log("[background] Received checkUrls request:", message.urls);
+    checkUrlsInBatches(message.urls)
+      .then(results => sendResponse({ results }))
+      .catch(error => sendResponse({ error: error.toString() }));
+    return true;
   }
-
-  console.warn("[background] Unknown message type:", message.type);
 });
 
-async function checkUrls(urls) {
-  console.log("[background] Building GraphQL query for URLs...");
+async function checkUrlsInBatches(urls, batchSize = 5, delayMs = 100) {
+  const results = [];
+  const batches = chunk(urls, batchSize);
 
+  console.log(`[background] Processing ${urls.length} URLs in ${batches.length} batches of ${batchSize}`);
+
+  for (let i = 0; i < batches.length; i++) {
+    console.log(`[background] Sending batch ${i + 1} of ${batches.length}:`, batches[i]);
+    const batchResult = await queryBatch(batches[i]);
+    results.push(...batchResult);
+    if (i < batches.length - 1) {
+      console.log(`[background] Waiting ${delayMs}ms before next batch...`);
+      await delay(delayMs);
+    }
+  }
+
+  return results;
+}
+
+function chunk(array, size) {
+  const chunks = [];
+  for (let i = 0; i < array.length; i += size) {
+    chunks.push(array.slice(i, i + size));
+  }
+  return chunks;
+}
+
+function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function queryBatch(urls) {
   const variables = {};
   const varDefs = [];
-  const queryFields = [];
+  const fields = [];
 
-  urls.forEach((url, index) => {
-    const varName = `url${index}`;
-    variables[varName] = url;
-    varDefs.push(`$${varName}: String!`);
-    queryFields.push(`${varName}: dupes(url: $${varName}) { ...DupeInfo }`);
+  urls.forEach((url, i) => {
+    const name = `url${i}`;
+    variables[name] = url;
+    varDefs.push(`$${name}: String!`);
+    fields.push(`${name}: dupes(url: $${name}) { ...DupeInfo }`);
   });
 
   const query = `
-    query UrlChecks(${varDefs.join(", ")}) {
-      ${queryFields.join("\n      ")}
+    query UrlBatch(${varDefs.join(", ")}) {
+      ${fields.join("\n      ")}
     }
 
     fragment DupeInfo on Item {
@@ -46,47 +65,39 @@ async function checkUrls(urls) {
       credits
       id
       ncomments
-      sub {
-        name
-      }
+      sub { name }
       sats
       title
       updatedAt
       upvotes
       url
-      user {
-        name
-        id
-      }
+      user { name id }
     }
   `;
 
-  console.log("[background] Final GraphQL query:", query);
-  console.log("[background] Variables:", variables);
+  const body = JSON.stringify({ query, variables });
 
-  const res = await fetch("https://stacker.news/api/graphql", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query, variables })
-  });
+  try {
+    const res = await fetch("https://stacker.news/api/graphql", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body
+    });
 
-  console.log("[background] Raw fetch response status:", res.status);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    if (json.errors) {
+      console.warn("[background] GraphQL errors in batch:", json.errors);
+      return urls.map((u, i) => ({ url: u, error: json.errors[i]?.message || "Unknown error" }));
+    }
 
-  const json = await res.json();
-  console.log("[background] Parsed JSON:", json);
-
-  if (json.errors) {
-    console.error("[background] GraphQL errors:", json.errors);
-    throw new Error(JSON.stringify(json.errors));
+    return Object.entries(json.data).map(([key, dupes]) => ({
+      url: variables[key],
+      dupes
+    }));
+  } catch (err) {
+    console.error("[background] Batch fetch failed:", err);
+    return urls.map(url => ({ url, error: err.toString() }));
   }
-
-  const final = Object.entries(json.data).map(([alias, dupes]) => ({
-    url: variables[alias],
-    dupes
-  }));
-
-  console.log("[background] Final structured results:", final);
-  return final;
 }
