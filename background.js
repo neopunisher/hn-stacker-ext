@@ -1,17 +1,15 @@
-  console.log("bg loaded:", chrome.runtime.getManifest().version);
+console.log("bg loaded:", chrome.runtime.getManifest().version);
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.type === "checkUrls") {
-    console.log("[background] Received checkUrls request:", message.urls);
-    checkUrlsInBatches(message.urls)
-      .then(results => sendResponse({ results }))
-      .catch(error => sendResponse({ error: error.toString() }));
-    return true;
-  }
+chrome.runtime.onConnect.addListener((port) => {
+  port.onMessage.addListener((message) => {
+    if (message.type === "checkUrls") {
+      console.log("[background] Received checkUrls request:", message.urls);
+      checkUrlsInBatches(port, message.urls);
+    }
+  });
 });
 
-async function checkUrlsInBatches(urls, batchSize = 5, delayMs = 100) {
-  const results = [];
+async function checkUrlsInBatches(port, urls, batchSize = 5, delayMs = 100) {
   const batches = chunk(urls, batchSize);
 
   console.log(`[background] Processing ${urls.length} URLs in ${batches.length} batches of ${batchSize}`);
@@ -19,14 +17,12 @@ async function checkUrlsInBatches(urls, batchSize = 5, delayMs = 100) {
   for (let i = 0; i < batches.length; i++) {
     console.log(`[background] Sending batch ${i + 1} of ${batches.length}:`, batches[i]);
     const batchResult = await queryBatch(batches[i]);
-    results.push(...batchResult);
+    port.postMessage({ type: "batchResult", results: batchResult });
     if (i < batches.length - 1) {
       console.log(`[background] Waiting ${delayMs}ms before next batch...`);
       await delay(delayMs);
     }
   }
-
-  return results;
 }
 
 function chunk(array, size) {

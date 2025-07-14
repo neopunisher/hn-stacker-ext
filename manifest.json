@@ -1,10 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "HN + Stacker News GraphQL",
+  "name": "Stacker News Helper for Hacker News",
   "version": "1.0",
   "description": "Find things not yet on Stacker News on Hacker News",
   "host_permissions": [
-    "https://news.ycombinator.com/*",
     "https://stacker.news/api/graphql"
   ],
   "background": {
